@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rastreamento de Localização em Tempo Real (Nuvem)</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+    <style>
+        /* O CSS é o mesmo da sua versão anterior, limpo e funcional */
+        body {
+            font-family: Arial, sans-serif;
+            background: linear-gradient(135deg, #ebf4ff, #e0e7ff);
+            margin: 0;
+            padding: 0;
+        }
+        .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
+        .card { background: white; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); overflow: hidden; }
+        .header { background: linear-gradient(135deg, #2563eb, #4f46e5); color: white; padding: 20px; }
+        .content { display: grid; grid-template-columns: 350px 1fr; gap: 20px; padding: 20px; }
+        @media (max-width: 1024px) { .content { grid-template-columns: 1fr; } }
+        .map-container { border-radius: 16px; overflow: hidden; border: 2px solid #e5e7eb; height: 600px; }
+        #map { width: 100%; height: 100%; }
+        .panel { background: #f8fafc; border-radius: 16px; padding: 20px; border: 1px solid #e2e8f0; }
+        .btn { width: 100%; padding: 12px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; margin-top: 10px; }
+        .btn-start { background: #10b981; color: white; }
+        .btn-stop { background: #ef4444; color: white; display: none; }
+        .btn-simulate { background: #f59e0b; color: white; }
+        .users-panel { margin-top: 20px; background: white; border-radius: 16px; padding: 20px; border: 1px solid #e2e8f0; }
+        .footer { background: #f9fafb; text-align: center; padding: 10px; font-size: 14px; color: #64748b; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <div class="header">
+                <h1>🗺️ Rastreamento em Tempo Real</h1>
+                <p>Conectado ao servidor na nuvem.</p>
+            </div>
+
+            <div class="content">
+                <div>
+                    <div class="panel">
+                        <label>Seu nome:</label>
+                        <input type="text" id="userName" placeholder="Digite seu nome" style="width:100%;padding:8px;">
+                        <button class="btn btn-start" id="startBtn">▶️ Iniciar Rastreamento (GPS)</button>
+                        <button class="btn btn-stop" id="stopBtn">⏹️ Parar Rastreamento</button>
+                        <button class="btn btn-simulate" id="simulateBtn">🎲 Simular Localização</button>
+                    </div>
+
+                    <div class="users-panel">
+                        <h3>👥 Usuários Ativos (<span id="userCount">0</span>)</h3>
+                        <div id="usersList">Nenhum usuário conectado.</div>
+                    </div>
+                </div>
+
+                <div class="map-container">
+                    <div id="map"></div>
+                </div>
+            </div>
+
+            <div class="footer">
+                ⚡ Conectado ao Servidor WebSocket na Nuvem
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- ALTERAÇÃO PRINCIPAL PARA MIGRAÇÃO ---
+        // 1. Troque "SEU_BACKEND_URL_DO_RENDER.onrender.com" pela URL que o Render.com lhe deu.
+        // 2. Note que agora usamos "wss://" (WebSocket Seguro), e não mais "ws://".
+        const ws = new WebSocket('wss://SEU_BACKEND_URL_DO_RENDER.onrender.com');
+
+        let map = L.map('map').setView([-23.5505, -46.6333], 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors',
+            maxZoom: 19
+        }).addTo(map);
+
+        let users = [];
+        let markers = {};
+        let myUserId = null;
+        let watchId = null; // ID para o rastreador de geolocalização
+
+        const userNameInput = document.getElementById('userName');
+        const userCount = document.getElementById('userCount');
+        const usersList = document.getElementById('usersList');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const simulateBtn = document.getElementById('simulateBtn');
+
+        ws.onopen = () => {
+            console.log("Conectado ao servidor WebSocket na nuvem.");
+        };
+
+        ws.onclose = () => {
+            console.log("Desconectado do servidor WebSocket.");
+            alert("❌ Conexão perdida com o servidor. Recarregue a página.");
+        };
+
+        ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            if (data.type === 'init') {
+                users = data.users;
+            } else if (data.type === 'update') {
+                const existing = users.findIndex(u => u.id === data.user.id);
+                if (existing >= 0) users[existing] = data.user;
+                else users.push(data.user);
+            } else if (data.type === 'remove') {
+                users = users.filter(u => u.id !== data.userId);
+                if (markers[data.userId]) {
+                    map.removeLayer(markers[data.userId]);
+                    delete markers[data.userId];
+                }
+            }
+            render();
+        };
+
+        function render() {
+            userCount.textContent = users.length;
+            usersList.innerHTML = users.map(u =>
+                // Um display um pouco melhor para a lista de usuários
+                `<div style="padding: 4px; border-bottom: 1px solid #eee;">
+                    <strong>👤 ${u.name}</strong><br>
+                    <small style="color: #666;">Lat: ${u.position.lat.toFixed(4)}, Lng: ${u.position.lng.toFixed(4)}</small>
+                </div>`
+            ).join('') || 'Nenhum usuário conectado.';
+            
+            updateMap();
+        }
+
+        function updateMap() {
+            users.forEach(u => {
+                const popupContent = `<strong>${u.name}</strong><br>Precisão: ±${u.position.accuracy.toFixed(0)}m`;
+                if (markers[u.id]) {
+                    markers[u.id].setLatLng([u.position.lat, u.position.lng])
+                                 .setPopupContent(popupContent);
+                } else {
+                    markers[u.id] = L.marker([u.position.lat, u.position.lng])
+                        .addTo(map)
+                        .bindPopup(popupContent);
+                }
+            });
+            // Centraliza o mapa se houver usuários e nenhum marcador selecionado
+            if (users.length > 0) {
+                 const bounds = L.latLngBounds(users.map(u => [u.position.lat, u.position.lng]));
+                 map.fitBounds(bounds, { padding: [50, 50] });
+            }
+        }
+
+        startBtn.onclick = () => startTracking();
+        stopBtn.onclick = () => stopTracking();
+        simulateBtn.onclick = () => simulate();
+
+        function startTracking() {
+            const name = userNameInput.value.trim();
+            if (!name) return alert('Digite seu nome primeiro!');
+            if (!navigator.geolocation) return alert('Geolocalização não suportada pelo seu navegador.');
+
+            // Como o site estará em HTTPS (Netlify), isto agora funcionará!
+            startBtn.style.display = 'none';
+            stopBtn.style.display = 'block';
+            simulateBtn.style.display = 'none'; // Esconde simulação
+            userNameInput.disabled = true;
+            myUserId = myUserId || Date.now();
+
+            watchId = navigator.geolocation.watchPosition(pos => {
+                const user = {
+                    id: myUserId,
+                    name,
+                    position: {
+                        lat: pos.coords.latitude,
+                        lng: pos.coords.longitude,
+                        accuracy: pos.coords.accuracy || 0 // Garante que 'accuracy' exista
+                    },
+                    lastUpdate: new Date().toISOString()
+                };
+                ws.send(JSON.stringify({ type: 'update', user }));
+            }, (err) => {
+                // Em caso de erro (ex: usuário negou permissão)
+                alert(`Erro ao obter GPS: ${err.message}`);
+                stopTracking(); // Reverte a UI
+            }, {
+                enableHighAccuracy: true,
+                timeout: 10000,
+                maximumAge: 0
+            });
+        }
+
+        function stopTracking() {
+            if (watchId) {
+                navigator.geolocation.clearWatch(watchId);
+                watchId = null;
+            }
+            if (myUserId) {
+                ws.send(JSON.stringify({ type: 'remove', userId: myUserId }));
+            }
+            
+            // Restaura a UI
+            startBtn.style.display = 'block';
+            stopBtn.style.display = 'none';
+            simulateBtn.style.display = 'block';
+            userNameInput.disabled = false;
+        }
+
+        function simulate() {
+            const name = userNameInput.value.trim();
+            if (!name) return alert('Digite seu nome primeiro!');
+            
+            // Simulação mais próxima de São Paulo
+            const lat = -23.55 + (Math.random() - 0.5) * 0.1;
+            const lng = -46.63 + (Math.random() - 0.5) * 0.1;
+            const accuracy = Math.random() * 50 + 10;
+            
+            const user = {
+                id: myUserId || Date.now(),
+                name,
+                position: { lat, lng, accuracy },
+                lastUpdate: new Date().toISOString()
+            };
+            myUserId = user.id;
+            ws.send(JSON.stringify({ type: 'update', user }));
+
+            // Desabilita botões para mostrar que está ativo
+            userNameInput.disabled = true;
+            startBtn.style.display = 'none';
+            stopBtn.style.display = 'block';
+            simulateBtn.style.display = 'none';
+        }
+    </script>
+</body>
+</html>
